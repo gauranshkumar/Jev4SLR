@@ -23,6 +23,8 @@ For a single article, pass `--title` and `--abstract`, or use a CSV with the sam
 
 Dataset experiments use a local PromptSR-compatible SQLite file with `Dataset` and `Articles` tables. Use `--database` to select it. The sampler can stratify by historical outcomes, human screening decisions, or final decisions. Register the prompt and ordered sample before execution. The runner persists each attempt and resumes from accepted predictions. The evaluator reads stored predictions offline and keeps both MAYBE outcomes available for human screening.
 
+To screen with the open-weight [Kev](https://github.com/jaredpalmer/kev) reimplementation of Jev, start a Kev server and pass `--kev --model jaredpalmer/kev-<size>@<commit>`. Set `KEV_BASE_URL` (default `http://127.0.0.1:8009`) and, if the server requires one, `KEV_API_KEY`. The request matches the OpenRouter payload except for the model, and the runner confirms that the server loaded the pinned run. [Compute Canada setup](hpc/README.md)
+
 - [Architecture and example commands](docs/architecture.md)
 - [Screening and evaluation definitions](docs/evaluation-methodology.md)
 - [Experimental protocol and study history](docs/roadmap.md)

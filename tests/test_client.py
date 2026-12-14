@@ -138,3 +138,114 @@ def test_returned_model_must_match_requested_version(mock_openrouter, api_body):
         assert exchange.metadata["model_returned"] == returned
         assert (exchange.error is None) == accepted, returned
         assert bool(exchange.answers) == accepted, returned
+
+
+KEV_RUN = "jaredpalmer/kev-4b@" + "a" * 40
+
+
+def kev_body(answer, model=KEV_RUN):
+    # Kev's System One envelope: no body ID or provider, four-decimal probabilities, model time in ms.
+    return {"model": model, "answers": {"screening": answer},
+            "usage": {"input_tokens": 312, "output_tokens": 0}, "latency_ms": 18.1}
+
+
+def test_kev_backend_posts_to_the_configured_server_with_the_job_key(mock_openrouter, monkeypatch):
+    monkeypatch.setenv("KEV_BASE_URL", "http://gpu-node:8123/")
+    monkeypatch.setenv("KEV_API_KEY", "job-local-kev-key")
+    request = json.dumps({"model": KEV_RUN, "state": "article", "questions": {}}).encode()
+    answer = {"type": "choice", "choice": "EXCLUDE", "confidence": 0.7532,
+              "probabilities": {"INCLUDE": 0.1234, "EXCLUDE": 0.8766}}
+
+    def handler(sent):
+        assert sent.method == "POST" and str(sent.url) == "http://gpu-node:8123/v1/systemone"
+        assert sent.headers["authorization"] == "Bearer job-local-kev-key"
+        assert sent.content == request
+        return httpx.Response(200, json=kev_body(answer), headers={"x-typesafe-request-id": "req-123"})
+
+    mock_openrouter(handler)
+    backend = client.kev_backend()
+    exchange = client.submit(request, model=KEV_RUN, timeout=5, backend=backend,
+                             api_key=client.read_api_key(backend.key_variable))
+    assert exchange.error is None
+    assert exchange.metadata == {"model_returned": KEV_RUN, "response_id": "req-123",
+                                 "input_tokens": 312, "output_tokens": 0}
+    assert exchange.answers["screening"]["probabilities"] == {"INCLUDE": Decimal("0.1234"), "EXCLUDE": Decimal("0.8766")}
+
+
+def test_kev_backend_sends_no_credential_to_an_open_server(mock_openrouter):
+    def handler(sent):
+        assert str(sent.url) == "http://127.0.0.1:8009/v1/systemone"
+        assert "authorization" not in sent.headers
+        return httpx.Response(200, json=kev_body({"type": "noul", "noul": 0.25}))
+
+    mock_openrouter(handler)
+    exchange = client.submit(REQUEST, model=KEV_RUN, timeout=5, backend=client.kev_backend())
+    assert exchange.error is None and exchange.answers["screening"]["noul"] == Decimal("0.25")
+
+
+@pytest.mark.parametrize("model", ["jaredpalmer/kev-4b", "jaredpalmer/kev-4b@v1.0", "jaredpalmer/kev-4b@139fdd94",
+                                   "kev-latest", "jev-latest", client.DEFAULT_MODEL])
+def test_kev_backend_requires_a_run_pinned_to_a_full_commit(mock_openrouter, model):
+    mock_openrouter(lambda request: pytest.fail("Client sent an unpinned Kev request"))
+    exchange = client.submit(REQUEST, model=model, timeout=5, backend=client.kev_backend())
+    assert "pinned Kev run" in exchange.error
+
+
+def test_openrouter_rejects_kev_runs(mock_openrouter):
+    mock_openrouter(lambda request: pytest.fail("Client sent a Kev run to OpenRouter"))
+    exchange = client.submit(REQUEST, model=KEV_RUN, timeout=5, api_key=client.read_api_key())
+    assert "versioned Jev model" in exchange.error
+
+
+def test_kev_reports_a_different_returned_model(mock_openrouter):
+    mock_openrouter(lambda request: httpx.Response(200, json=kev_body({"type": "noul", "noul": 0.5}, "kev-latest")))
+    exchange = client.submit(REQUEST, model=KEV_RUN, timeout=5, backend=client.kev_backend())
+    assert exchange.error == "Kev returned a different model than requested."
+
+
+@pytest.mark.parametrize("url", ["gpu-node:8009", "ftp://gpu-node", "http://", "http://node:8009/?debug=1"])
+def test_kev_server_url_must_be_an_http_server(url):
+    with pytest.raises(ValueError, match="KEV_BASE_URL"):
+        client.kev_backend(url)
+
+
+def test_kev_model_card_confirms_the_loaded_run(mock_openrouter, monkeypatch):
+    monkeypatch.setenv("KEV_API_KEY", "job-local-kev-key")
+    cards = [{"name": name, "run": KEV_RUN, "device": "cuda", "dtype": "bf16", "temperature": 2.41}
+             for name in ("kev-latest", "jev-latest")]
+
+    def handler(sent):
+        assert sent.method == "GET" and str(sent.url) == "http://127.0.0.1:8009/v1/models"
+        assert sent.headers["authorization"] == "Bearer job-local-kev-key"
+        return httpx.Response(200, json={"models": cards})
+
+    mock_openrouter(handler)
+    backend = client.kev_backend()
+    key = client.read_api_key(backend.key_variable)
+    assert client.kev_model_card(backend, KEV_RUN, timeout=5, api_key=key) == {
+        "run": KEV_RUN, "device": "cuda", "dtype": "bf16", "temperature": 2.41}
+    with pytest.raises(ValueError, match=f"Kev serves {KEV_RUN}, not the requested"):
+        client.kev_model_card(backend, "jaredpalmer/kev-9b@" + "b" * 40, timeout=5, api_key=key)
+
+
+@pytest.mark.parametrize("respond, error", [
+    (lambda sent: httpx.Response(401, json={"detail": sent.headers["authorization"]}), "HTTP 401"),
+    (lambda sent: httpx.Response(200, text="<html>"), "unexpected /v1/models"),
+    (lambda sent: httpx.Response(200, json={"models": [{"name": "kev-latest"}]}), "unexpected /v1/models"),
+    (lambda sent: httpx.Response(200, json={"models": []}), "serves no run"),
+])
+def test_kev_model_card_rejects_unusable_server_responses(mock_openrouter, monkeypatch, respond, error):
+    monkeypatch.setenv("KEV_API_KEY", "wrong-kev-key")
+    mock_openrouter(respond)
+    with pytest.raises(ValueError, match=error) as exc:
+        client.kev_model_card(client.kev_backend(), KEV_RUN, timeout=5, api_key="wrong-kev-key")
+    assert "wrong-kev-key" not in str(exc.value)
+
+
+def test_kev_model_card_reports_an_unreachable_server(mock_openrouter):
+    def handler(sent):
+        raise httpx.ConnectError("refused", request=sent)
+
+    mock_openrouter(handler)
+    with pytest.raises(ValueError, match="Kev is not reachable at http://127.0.0.1:8009"):
+        client.kev_model_card(client.kev_backend(), KEV_RUN, timeout=5)

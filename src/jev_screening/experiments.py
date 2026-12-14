@@ -18,7 +18,7 @@ from threading import Event, current_thread, main_thread
 from time import perf_counter
 
 from . import client, experiment_db as store, screening, screening_protocols
-from .execution import Outcome, ScreeningSession
+from .execution import BACKENDS, Outcome, ScreeningSession
 from .execution_log import ExecutionLog, log_path
 from .research import reference_label
 from .storage import csv_bytes, new_artifacts
@@ -77,7 +77,12 @@ def load_config(db: sqlite3.Connection, name: str) -> Config:
 
 def require_same_backend(backends: Iterable[str]) -> None:
     if len(set(backends)) > 1:
-        raise ValueError("MockJev and OpenRouter experiments require separate exports and evaluation reports.")
+        raise ValueError("Experiments from different backends (MockJev, OpenRouter, Kev) require separate exports "
+                         "and evaluation reports.")
+
+
+def model_pattern(backend: str) -> re.Pattern:
+    return client.KEV_MODEL if backend == "kev" else client.VERSIONED_MODEL
 
 
 def article_bibtex(value: str | None) -> str | None:
@@ -96,10 +101,10 @@ def prepare(db: sqlite3.Connection, config: Config, *, include_bibtex: bool = Fa
             timing: dict | None = None, register: bool = True) -> Plan:
     if not all(value.strip() for value in (config.name, config.dataset, config.sample, config.prompt)):
         raise ValueError("Experiment, dataset, sample, and prompt identifiers must contain text.")
-    if not client.VERSIONED_MODEL.fullmatch(config.model) or config.primitive not in screening.PRIMITIVES:
-        raise ValueError("Use a versioned Jev model and the noul or choice primitive.")
-    if config.backend not in ("openrouter", "mock") or config.choice_options not in (2, 4):
+    if config.backend not in BACKENDS or config.choice_options not in (2, 4):
         raise ValueError("Invalid backend or number of Choice options.")
+    if not model_pattern(config.backend).fullmatch(config.model) or config.primitive not in screening.PRIMITIVES:
+        raise ValueError("Use a versioned Jev model (or a pinned Kev run for Kev) and the noul or choice primitive.")
     if config.primitive == "noul" and config.choice_options != 2:
         raise ValueError("Four options are only supported for Choice.")
     if not config.threshold.is_finite() or not 0 <= config.threshold <= 1:
@@ -474,13 +479,14 @@ def execute(db: sqlite3.Connection, database: Path, config: Config, *, include_b
         eligible = [(ordinal, article, previous.get(article)) for ordinal, article in enumerate(plan.requests, 1)
                     if _can_attempt(previous.get(article), config.max_attempts)]
         initialization["recovery_and_eligibility"] = perf_counter() - recovery_started
-        session = ScreeningSession(mock=config.backend == "mock")
+        session = ScreeningSession(backend=config.backend)
+        server = None
         if eligible and not interrupted.is_set():
-            session.require_credentials()
+            server = session.verify_server(config.model, config.timeout)
             session.check_inputs(plan.requests.values())
         with log_path(database).open("a", encoding="utf-8", newline="\n") as file:
             log = ExecutionLog(file, experiment_id=config.name, input_sha256=plan.fingerprint, backend=config.backend,
-                               concurrency=concurrency, started=started, started_utc=started_utc)
+                               concurrency=concurrency, started=started, started_utc=started_utc, server=server)
             initialized = finalized = perf_counter()
             stopped = False
             if eligible and not interrupted.is_set():

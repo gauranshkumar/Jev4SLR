@@ -390,3 +390,70 @@ def test_bibtex_variant_preserves_prompt_and_article_text_and_requires_explicit_
 def test_bibtex_state_rejects_a_non_bibliographic_value():
     with pytest.raises(ValueError, match="Expected a BibTeX entry"):
         experiments.article_bibtex("Unsupported database value")
+
+
+KEV_RUN = "jaredpalmer/kev-4b@" + "c" * 40
+
+
+def kev_server(served=KEV_RUN):
+    posted = []
+
+    def handler(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"models": [{"name": "kev-latest", "run": served, "dtype": "bf16"}]})
+        assert request.method == "POST" and request.url.path == "/v1/systemone"
+        posted.append(request.content)
+        answer = {"type": "choice", "choice": "EXCLUDE", "confidence": 0.5,
+                  "probabilities": {"INCLUDE": 0.25, "EXCLUDE": 0.75}}
+        return httpx.Response(200, headers={"x-typesafe-request-id": f"kev-{len(posted)}"}, json={
+            "model": json.loads(request.content)["model"], "answers": {"screening": answer},
+            "usage": {"input_tokens": 40, "output_tokens": 0}, "latency_ms": 3.5})
+
+    return handler, posted
+
+
+def kev_run(database, name="Kev-Binary", model=KEV_RUN):
+    return command(database, "run", "--name", name, "--dataset", "TRUSTSE", "--sample", "shared", "--prompt", "COT",
+                   "--primitive", "choice", "--kev", "--model", model, "--concurrency", "2")
+
+
+def test_kev_experiment_sends_the_jev_payload_and_records_the_served_run(database, mock_openrouter):
+    from jev_screening.execution_log import log_path
+
+    handler, posted = kev_server()
+    mock_openrouter(handler)
+    assert run(database, "choice", "Jev-Binary", dry=True) == 0
+    assert kev_run(database) == 0
+    with experiment_db.open_database(database) as db:
+        jev = experiments.prepare(db, experiments.load_config(db, "Jev-Binary"))
+        kev = experiments.prepare(db, experiments.load_config(db, "Kev-Binary"))
+    assert kev.config.backend == "kev" and kev.config.model == KEV_RUN
+    assert sorted(posted) == sorted(kev.requests.values())
+    for article_id, request in kev.requests.items():
+        # Only the pinned model differs from the OpenRouter request for the same article.
+        assert {**json.loads(request), "model": None} == {**json.loads(jev.requests[article_id]), "model": None}
+    attempts = records(database, "SELECT * FROM jev_attempts WHERE experiment_id = 'Kev-Binary'")
+    assert len(attempts) == 4
+    assert {(row["status"], row["model_returned"], row["provider"], row["cost_usd"]) for row in attempts} == {
+        ("ok", KEV_RUN, None, None)}
+    assert sorted(row["response_id"] for row in attempts) == ["kev-1", "kev-2", "kev-3", "kev-4"]
+    events = [json.loads(line) for line in log_path(database).read_text(encoding="utf-8").splitlines()]
+    started, = (event for event in events if event["event"] == "session_started")
+    assert started["backend"] == "kev" and started["server"] == {"run": KEV_RUN, "dtype": "bf16"}
+
+
+def test_kev_experiment_refuses_a_server_with_another_run(database, mock_openrouter, capsys):
+    handler, posted = kev_server(served="jaredpalmer/kev-27b@" + "f" * 40)
+    mock_openrouter(handler)
+    assert kev_run(database) == 1
+    assert "not the requested" in capsys.readouterr().err
+    assert not posted
+    assert not records(database, "SELECT * FROM jev_attempts")
+
+
+def test_kev_and_openrouter_runs_cannot_share_an_experiment(database, mock_openrouter, capsys):
+    handler, _ = kev_server()
+    mock_openrouter(handler)
+    assert run(database, "choice", "Shared", dry=True) == 0
+    assert kev_run(database, "Shared") == 1
+    assert "changed configuration" in capsys.readouterr().err

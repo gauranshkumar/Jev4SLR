@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS jev_experiments (
     max_attempts INTEGER NOT NULL CHECK (max_attempts > 0),
     input_sha256 TEXT NOT NULL,
     created_utc TEXT NOT NULL,
-    backend TEXT NOT NULL CHECK (backend IN ('openrouter', 'mock')),
+    backend TEXT NOT NULL CHECK (backend IN ('openrouter', 'kev', 'mock')),
     choice_options INTEGER NOT NULL CHECK (choice_options IN (2, 4))
 );
 CREATE TABLE IF NOT EXISTS jev_attempts (

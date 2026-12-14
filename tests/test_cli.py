@@ -229,3 +229,59 @@ def test_key_copied_into_article_is_rejected_before_persistence(invocation, mock
     assert exc.value.code == 2
     assert key not in capsys.readouterr().err
     assert not output.exists()
+
+
+KEV_RUN = "jaredpalmer/kev-4b@" + "d" * 40
+
+
+@pytest.mark.parametrize("extra, error", [
+    (["--kev"], "--kev requires --model"),
+    (["--kev", "--model", "typesafe/jev-1.14"], "--kev requires a pinned Kev run"),
+    (["--model", KEV_RUN], "Kev runs require --kev"),
+    (["--kev", "--mock", "--model", KEV_RUN], "not allowed with argument"),
+])
+def test_kev_screening_requires_an_explicit_pinned_run(invocation, capsys, extra, error):
+    args, _, output = invocation
+    with pytest.raises(SystemExit) as exc:
+        main([*args, *extra])
+    assert exc.value.code == 2
+    assert error in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_kev_screening_records_the_verified_local_run(invocation, mock_openrouter, monkeypatch, capsys):
+    args, _, output = invocation
+    monkeypatch.setenv("KEV_API_KEY", "job-local-kev-key")
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer job-local-kev-key"
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"models": [{"name": "kev-latest", "run": KEV_RUN}]})
+        payload = json.loads(request.content)
+        assert payload["model"] == KEV_RUN and payload["state"]["title"] == "Épreuve"
+        return httpx.Response(200, headers={"x-typesafe-request-id": "kev-req-1"}, json={
+            "model": KEV_RUN, "answers": {"screening": {"type": "noul", "noul": 0.8123}},
+            "usage": {"input_tokens": 90, "output_tokens": 0}, "latency_ms": 12.5})
+
+    mock_openrouter(handler)
+    assert main([*args, "--kev", "--model", KEV_RUN]) == 0
+    assert calls == ["/v1/models", "/v1/systemone"]
+    row = read_row(output)
+    assert (row["backend"], row["model_requested"], row["model_returned"]) == ("kev", KEV_RUN, KEV_RUN)
+    assert (row["response_id"], row["provider"], row["cost_usd"]) == ("kev-req-1", "", "")
+    assert row["native_noul"] == "0.8123" and row["decision"] == "INCLUDE"
+    assert "[Kev] SYN-001: INCLUDE" in capsys.readouterr().out
+    for artifact in output.iterdir():
+        assert b"job-local-kev-key" not in artifact.read_bytes()
+
+
+def test_kev_screening_stops_before_persistence_when_the_server_loaded_another_run(
+        invocation, mock_openrouter, capsys):
+    args, _, output = invocation
+    mock_openrouter(lambda request: httpx.Response(200, json={"models": [
+        {"name": "kev-latest", "run": "jaredpalmer/kev-27b@" + "e" * 40}]}))
+    assert main([*args, "--kev", "--model", KEV_RUN]) == 1
+    assert "not the requested" in capsys.readouterr().err
+    assert not output.exists()

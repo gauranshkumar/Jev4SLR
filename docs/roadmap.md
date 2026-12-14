@@ -21,6 +21,7 @@
 | 10C | [Aggregate comparative evaluation](experiments/10-cross-slr.md#phase-10c--offline-analysis) (completed). Frozen-policy results, exact retrospective curves, and cross-review summaries. |
 | 10 extension | [ESM_2, TESTNN and DTCPS](experiments/10-transfer-extension.md) (completed). Accepted 1,380 new responses and reported aggregate results across all five reviews. |
 | 11 | [GPT and Jev consensus across five reviews](experiments/11-bernoulli.md) (completed offline). Includes historical BERNOULLI replay, conditional independence, reference sensitivity, and retrospective Pareto frontiers. |
+| 12 | Open-weight Kev replication of the frozen configurations on Compute Canada ([setup](../hpc/README.md)). Infrastructure is ready. Live runs are pending. |
 
 The [public benchmark](../benchmark/README.md) covers 1,804 articles across five reviews. It distinguishes frozen-policy performance from retrospective sweeps and discloses development overlap. The detailed experiment notes refer to private workspace paths for the original evidence.
 

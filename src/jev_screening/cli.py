@@ -49,9 +49,24 @@ def _timeout(value: str) -> float:
 
 
 def _model(value: str) -> str:
-    if not client.VERSIONED_MODEL.fullmatch(value):
-        raise argparse.ArgumentTypeError("use a versioned Jev ID such as typesafe/jev-1.14")
+    if not (client.VERSIONED_MODEL.fullmatch(value) or client.KEV_MODEL.fullmatch(value)):
+        raise argparse.ArgumentTypeError("use a versioned Jev ID such as typesafe/jev-1.14 or, with --kev, "
+                                         "a pinned Kev run such as jaredpalmer/kev-4b@<40-character commit>")
     return value
+
+
+def _backend(args: argparse.Namespace) -> str:
+    return "mock" if args.mock else "kev" if args.kev else "openrouter"
+
+
+def _resolve_model(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    backend = _backend(args)
+    if args.model is None:
+        if backend == "kev":
+            parser.error("--kev requires --model with the pinned run the server loaded")
+        args.model = client.DEFAULT_MODEL
+    if not experiments.model_pattern(backend).fullmatch(args.model):
+        parser.error("--kev requires a pinned Kev run" if backend == "kev" else "Kev runs require --kev")
 
 
 def _choice_options(args: argparse.Namespace) -> int:
@@ -110,8 +125,8 @@ def _screen(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     choice_options = _choice_options(args)
     if choice_options == 4 and args.primitive != "choice":
         parser.error("four options are only supported for Choice")
-    session = ScreeningSession(mock=args.mock)
     try:
+        session = ScreeningSession(backend=_backend(args))
         session.check_inputs((args.article_id, args.title or "", args.abstract or "", str(args.articles),
                               str(args.protocol), str(args.output)))
     except ValueError as exc:
@@ -136,6 +151,12 @@ def _screen(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if args.dry_run:
         print(request_json.decode("ascii"), end="")
         return 0
+    if args.kev:
+        try:
+            session.verify_server(args.model, args.timeout)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
 
     try:
         storage.write_request(args.output, request_json)
@@ -152,7 +173,7 @@ def _screen(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         "timestamp_utc": experiment_db.utc_now(),
         "model_requested": args.model,
         "primitive": args.primitive,
-        "backend": "mock" if args.mock else "openrouter",
+        "backend": _backend(args),
         "threshold": args.threshold,
         "protocol_file": args.protocol.name,
         "protocol_sha256": fingerprint,
@@ -175,7 +196,7 @@ def _screen(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(f"Error: {outcome.error} Artifacts saved to {args.output}.", file=sys.stderr)
         return 1
     prediction = outcome.prediction
-    label = "[MockJev] " if args.mock else ""
+    label = "[MockJev] " if args.mock else "[Kev] " if args.kev else ""
     if choice_options == 4:
         print(f"{label}{args.article_id}: Native Choice {prediction.native_choice} (confidence={prediction.native_confidence})")
     else:
@@ -190,15 +211,20 @@ def _screen(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 def _add_screening_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--primitive", required=True, choices=screening.PRIMITIVES)
-    parser.add_argument("--model", default=client.DEFAULT_MODEL, type=_model,
-                        help="versioned OpenRouter Jev model (default: %(default)s)")
+    parser.add_argument("--model", type=_model,
+                        help=f"versioned OpenRouter Jev model (default: {client.DEFAULT_MODEL}); "
+                             "with --kev, the pinned run the server loaded")
     parser.add_argument("--threshold", default=screening.DEFAULT_THRESHOLD, type=_threshold,
                         help="minimum inclusion probability (default: %(default)s)")
     parser.add_argument("--timeout", default=client.DEFAULT_TIMEOUT, type=_timeout,
                         help="HTTP timeout in seconds (default: %(default)s)")
-    parser.add_argument("--mock", action="store_true", help="use the local MockJev transport without an API key")
+    backends = parser.add_mutually_exclusive_group()
+    backends.add_argument("--mock", action="store_true", help="use the local MockJev transport without an API key")
+    backends.add_argument("--kev", action="store_true",
+                          help=f"use a self-hosted Kev server at {client.KEV_URL_VARIABLE} "
+                               f"(default: {client.DEFAULT_KEV_URL}) with optional {client.KEV_KEY_VARIABLE}")
     parser.add_argument("--choice-options", type=int, choices=(2, 4),
-                        help="number of Choice options (default: 4 for MockJev, 2 for OpenRouter)")
+                        help="number of Choice options (default: 4 for MockJev, 2 otherwise)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -286,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
     export.add_argument("--output", required=True, type=Path, help="new CSV file")
 
     args = parser.parse_args(argv)
+    if args.command in ("screen", "run"):
+        _resolve_model(args, screen if args.command == "screen" else run)
     if args.command == "validate-dataset":
         return _validate_dataset(args, validate)
     if args.command == "screen":
@@ -359,7 +387,7 @@ def _experiment_command(args: argparse.Namespace) -> int:
             else:
                 config = (experiments.Config(args.name, args.dataset, args.sample, args.prompt, args.model,
                                              args.primitive, args.threshold, args.timeout, args.max_attempts,
-                                             backend="mock" if args.mock else "openrouter",
+                                             backend=_backend(args),
                                              choice_options=_choice_options(args))
                           if args.command == "run" else experiments.load_config(db, args.name))
                 if args.command == "status":

@@ -30,7 +30,7 @@ def peak_in_flight(intervals: list[RequestTiming]) -> int:
 
 class ExecutionLog:
     def __init__(self, file: TextIO, *, experiment_id: str, input_sha256: str, backend: str, concurrency: int,
-                 started: float, started_utc: str):
+                 started: float, started_utc: str, server: dict | None = None):
         self.file = file
         self.started = started
         self.context = {"session_id": uuid4().hex, "experiment_id": experiment_id, "experiment_input_sha256": input_sha256,
@@ -40,7 +40,8 @@ class ExecutionLog:
         self.usage: dict[str, Decimal] = {}
         self.usage_observations: Counter = Counter()
         self.operations: Counter = Counter()
-        self.write("session_started", started_utc=started_utc)
+        # A self-hosted Kev session records the served run, device, dtype, and calibration.
+        self.write("session_started", started_utc=started_utc, **({"server": server} if server else {}))
 
     def write(self, event: str, **fields) -> None:
         started = perf_counter()

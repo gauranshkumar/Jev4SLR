@@ -192,15 +192,15 @@ def test_reports_and_exports_refuse_mixed_backends(database, tmp_path, capsys):
         live = reports.evaluate(db, "L", Decimal("0"))
         mock = reports.evaluate(db, "N", Decimal("0"))
     assert live.articles[0]["backend"] == "openrouter" and mock.articles[0]["backend"] == "mock"
-    with pytest.raises(ValueError, match="MockJev and OpenRouter"):
+    with pytest.raises(ValueError, match="different backends"):
         reports.compare(live, mock)
     output = tmp_path / "mixed"
     for args in (("evaluate", "--experiment", "N", "--experiment", "L"), ("compare", "--experiments", "N", "L")):
         assert _command(database, *args, "--allow-partial", "--output", str(output)) == 1
-        assert "MockJev and OpenRouter experiments require separate" in capsys.readouterr().err
+        assert "different backends (MockJev, OpenRouter, Kev) require separate" in capsys.readouterr().err
         assert not output.exists()
     assert _command(database, "export", "--name", "N", "--name", "L", "--output", str(output)) == 1
-    assert "MockJev and OpenRouter experiments require separate" in capsys.readouterr().err
+    assert "different backends (MockJev, OpenRouter, Kev) require separate" in capsys.readouterr().err
     assert not output.exists()
 
 

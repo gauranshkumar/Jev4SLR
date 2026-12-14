@@ -12,7 +12,8 @@ HTTP_CLIENT = httpx.Client
 @pytest.fixture(autouse=True)
 def mock_openrouter(monkeypatch):
     """Give tests a mock transport and reject every unexpected HTTP attempt."""
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    for variable in ("OPENROUTER_API_KEY", "KEV_API_KEY", "KEV_BASE_URL"):
+        monkeypatch.delenv(variable, raising=False)
 
     def unexpected(request):
         pytest.fail(f"Unexpected HTTP call to {request.url}")
